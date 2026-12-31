@@ -1,0 +1,106 @@
+diff --git a/payload/Makefile b/payload/Makefile
+index a099261..8f9755c 100644
+--- a/payload/Makefile
++++ b/payload/Makefile
+@@ -7,7 +7,7 @@ ifeq ($(GAME_DIR),)
+ $(error no se con que version del juego trabajar)
+ endif
+ 
+-VIMOD := VImodloader-beta-0.36.elf
++VIMOD := VImodloader-beta-0.36-GD1.elf
+ VIMOD_TMP := $(or $(TMPDIR),/tmp)/vimodloader
+ VIMOD_HOST ?= $(VIMOD_TMP)/capas.bin
+ VERSIONS := $(shell python3 ../tools/juego.py lista)
+diff --git a/payload/build_blob.sh b/payload/build_blob.sh
+index acc8c00..f601603 100755
+--- a/payload/build_blob.sh
++++ b/payload/build_blob.sh
+@@ -56,9 +56,8 @@ if [ -n "${MOVER:-}" ]; then
+   done
+   for n in 1 2; do
+     mkdir -p "$OUT/corrida$n"
+-    MOVER= VP_GAME_DIR="$OUT/juego$n" TMPDIR="$OUT/corrida$n" sh "$0" "$@" > "$OUT/corrida$n.txt" 2>&1 & eval "p$n=$!"
++    MOVER= VP_GAME_DIR="$OUT/juego$n" TMPDIR="$OUT/corrida$n" sh "$0" "$@" > "$OUT/corrida$n.txt" 2>&1 || { cat "$OUT/corrida$n.txt"; exit 1; }
+   done
+-  wait $p1 && wait $p2 || { cat "$OUT"/corrida*.txt; exit 1; }
+   python3 "$VP/tools/mover.py" sitios "$OUT/host.bin" "$OUT/corrida1/viceport-blob/host.bin" "$OUT/corrida2/viceport-blob/host.bin"
+ fi
+ 
+diff --git a/payload/vimodloader.c b/payload/vimodloader.c
+index 1f0406d..b062550 100644
+--- a/payload/vimodloader.c
++++ b/payload/vimodloader.c
+@@ -1,6 +1,6 @@
+ // VIModLoader. Copyright (C) 2026 flashierpeak. GPL-3.0: see LICENSE.
+ // https://github.com/flashierpeak/VIModLoader
+-#define VIMODLOADER "beta 0.36"
++#define VIMODLOADER "beta 0.36 GD1"
+ #define MODS_FOLDER "GTAVI-MODS"
+ #define MODS_HOME "/data/" MODS_FOLDER
+ #define MODS_OFF MODS_HOME "-apagados"
+diff --git a/port/pe/vise_own.cpp b/port/pe/vise_own.cpp
+index f9f9efe..3e64d11 100644
+--- a/port/pe/vise_own.cpp
++++ b/port/pe/vise_own.cpp
+@@ -1,5 +1,6 @@
+ #include <string.h>
+ 
++#include "../../host/core/look.h"
+ #include "../../host/core/pose.h"
+ #include "host_api.h"
+ #include "pc_call.h"
+@@ -7,6 +8,7 @@
+ #include "vise_core.h"
+ #include "vise_pictures.h"
+ #include "thread.h"
++#include "win.h"
+ 
+ namespace vp {
+ namespace pe {
+@@ -141,6 +143,38 @@ vise_status_t give(vise_native_ctx_v1* c) {
+     return answer_with(c, ask(r) != 0);
+ }
+ 
++// Added for Gamedoper Horse (GPL-3.0, y2kstack, December 2026): one of a ped model's own outfits, asked for
++// without a ped that wears it. Takes and gives back what VISE's native of the same name does on PC.
++vise_status_t request_model_outfit(vise_native_ctx_v1* c) {
++    constexpr uint32_t kMostOutfits = 64;
++    static uint64_t told;
++    if (c->arg_count < 2) return VISE_ERR_INVALID_ARG;
++    c->returns[0] = c->returns[1] = 0, c->return_count = 2;
++    const uint64_t model = c->args[0];
++    const uint32_t outfit = static_cast<uint32_t>(c->args[1]);
++    uint32_t number = kNoModel;
++    if (!model || !outfit) return VISE_OK;
++    if (!look_model(model, &number) || number == kNoModel) {
++        logf("[vise] outfits: the game has no such model %016llx", static_cast<unsigned long long>(model));
++        return VISE_OK;
++    }
++    const bool tell = told != model;
++    told = model;
++    PieceKey key, found = {};
++    for (uint32_t i = 0; i < kMostOutfits; i++) {
++        look_whole(&key, number, i);
++        if (!key.item) break;
++        if (tell) logf("[vise] outfits: %u of model %u: %08x, %08x %u %u %u %u", i, number, key.item, key.pack, key.body, key.flags, key.detail, key.end);
++        if (key.item == outfit) found = key;
++    }
++    if (!found.item) return VISE_OK;
++    const bool there = look_ready(found), asked = there || look_load(found);
++    if (tell) logf("[vise] outfits: %08x there %d, asked %d, file %d", outfit, there, asked, look_file(found) != 0);
++    if (!asked) return VISE_OK;
++    memcpy(&c->returns[0], &found, 8), memcpy(&c->returns[1], &found.body, 4);
++    return VISE_OK;
++}
++
+ uint32_t g_subtitle;
+ vise_status_t subtitle(vise_native_ctx_v1* c) {
+     constexpr int kUsual = 5000, kMost = 30000;
+@@ -213,6 +247,7 @@ const Own kOwn[] = {
+     {tag("VISETRO1"), "_CREATE_OBJECT_TRACKED", create<Want::Object, true>, nullptr},
+     {tag("VISETRR1"), "_CREATE_RESULT", result, nullptr},
+     {tag("VISETRX1"), "_CREATE_RELEASE", release, nullptr},
++    {tag("VISEMOF1"), "_REQUEST_MODEL_OUTFIT", request_model_outfit, nullptr},
+     {tag("VISEGIV1"), "_GIVE_ITEM_TO_PED", give, "giveWeapon"},
+     {tag("VISESUB1"), "_SHOW_SUBTITLE", subtitle, "hudSubtitle"},
+     {tag("VISESUB0"), "_CLEAR_SUBTITLE", no_subtitle, "hudSubtitleClear"},
